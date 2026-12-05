@@ -96,3 +96,7 @@ var (
 	ArrivalLife = arrivalLife
 	ArrivalFade = arrivalFade
 )
+
+// Sized exposes the style with its text size applied to the external test
+// package, so a test reads the sizes and spaces a layout uses.
+func Sized(s Style) Style { return s.sized() }

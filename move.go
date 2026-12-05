@@ -1,8 +1,12 @@
 package markdown
 
 import (
+	"math"
+
 	"gioui.org/layout"
 	"gioui.org/op"
+
+	"github.com/vibrantgio/theme/tokens"
 )
 
 // Moving a document from outside its pointer events: a page in either
@@ -25,6 +29,63 @@ const pageOverlapDivisor = 3
 // overlap does not need to be exact, only to be about a line.
 func (d *Document) recordLine(gtx layout.Context, style Style) {
 	d.line = gtx.Sp(style.Text.Size) * 3 / 2
+}
+
+// keptPlace is the reader's place across a text size change: the block at
+// the top of the viewport, and how far into that block the viewport's top
+// edge is, as a share of the block's height. A zero share holds nothing.
+type keptPlace struct {
+	block int
+	share float64
+}
+
+// keepPlace keeps the reader's place when the text size changes between two
+// layouts. The block at the top of the viewport stays at the top. A block's
+// height does not change in the text size's proportion, because its lines
+// wrap again, so the offset into the block is kept as a share of its height
+// and set again after the layout measures the block at the new text size;
+// see [Document.restorePlace]. A viewport that shows the document's end
+// keeps the end in view.
+func (d *Document) keepPlace(s tokens.TextSize) {
+	r := s.Ratio()
+	changed := d.ratio != 0 && r != d.ratio
+	d.ratio = r
+	d.kept = keptPlace{}
+	if !changed {
+		return
+	}
+	p := d.list.Position()
+	if !p.BeforeEnd {
+		d.ScrollToEnd()
+		return
+	}
+	if p.Offset <= 0 || p.First < 0 || p.First >= len(d.blocks) {
+		return
+	}
+	h := d.find.heights[d.blocks[p.First]]
+	if h <= 0 {
+		return
+	}
+	d.kept = keptPlace{block: p.First, share: min(float64(p.Offset)/float64(h), 1)}
+	d.list.ScrollPixels(-p.Offset)
+}
+
+// restorePlace sets the offset into the block [Document.keepPlace] kept at
+// the top, now that the layout has measured the block at the new text size.
+// The layout drew the block's top at the viewport's top, and the next frame
+// draws the kept share of it above the viewport. A list that moved the block
+// away from the top, at the document's end, keeps its own position.
+func (d *Document) restorePlace(gtx layout.Context) {
+	k := d.kept
+	d.kept = keptPlace{}
+	if k.share <= 0 || d.list.Position().First != k.block {
+		return
+	}
+	h := d.find.heights[d.blocks[k.block]]
+	if dy := int(math.Round(k.share * float64(h))); dy > 0 {
+		d.list.ScrollPixels(dy)
+		gtx.Execute(op.InvalidateCmd{})
+	}
 }
 
 // Position returns the scroll position the document's most recent layout

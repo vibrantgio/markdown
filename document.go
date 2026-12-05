@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"strings"
 
 	"gioui.org/f32"
@@ -70,6 +71,11 @@ type Document struct {
 	// line is one line of body text in pixels, taken from the Style the last
 	// layout was given. It is the overlap a page move keeps; see move.go.
 	line int
+	// ratio is the text size's ratio the last scrolling layout used, and zero
+	// before the first. kept is the place a text size change holds until the
+	// layout after it; see [Document.keepPlace].
+	ratio float32
+	kept  keptPlace
 	// mark is the highlight this layout draws; see [Document.Highlight].
 	mark blockMark
 	// find is the query the document marks its matches of, and where the
@@ -212,6 +218,7 @@ func (d *Document) markedBlock(gtx layout.Context, shaper *text.Shaper, style St
 // [Style.EndSpace] is not spent here: the space below an embedded document's
 // end belongs to whoever is scrolling it.
 func (d *Document) LayoutColumn(gtx layout.Context, shaper *text.Shaper, style Style) layout.Dimensions {
+	style = style.sized()
 	d.wordFrame(gtx)
 	d.hoverFrame()
 	d.findFrame(false)
@@ -226,6 +233,8 @@ func (d *Document) LayoutColumn(gtx layout.Context, shaper *text.Shaper, style S
 // [tokens.Typography.Shaper]; see the package documentation for what its
 // collection must hold for Style.Mono to resolve.
 func (d *Document) Layout(gtx layout.Context, shaper *text.Shaper, style Style) layout.Dimensions {
+	style = style.sized()
+	d.keepPlace(style.TextSize)
 	d.recordLine(gtx, style)
 	d.wordFrame(gtx)
 	d.hoverFrame()
@@ -233,6 +242,7 @@ func (d *Document) Layout(gtx layout.Context, shaper *text.Shaper, style Style) 
 	d.findFrame(true)
 	d.focusArea(gtx)
 	dims := list.Layout(gtx, d.list, d.blocks, d.row(shaper, style, style.StartSpace, style.EndSpace))
+	d.restorePlace(gtx)
 	d.hoverReport(gtx, style)
 	return dims
 }
@@ -253,6 +263,8 @@ func (d *Document) Layout(gtx layout.Context, shaper *text.Shaper, style Style) 
 // scrollbar at all, which is what an embedder inside its own scrolling
 // viewport wants.
 func (d *Document) LayoutScrollbar(gtx layout.Context, shaper *text.Shaper, style Style, bar scrollbar.Style, anchor list.Anchor) layout.Dimensions {
+	style = style.sized()
+	d.keepPlace(style.TextSize)
 	d.recordLine(gtx, style)
 	d.wordFrame(gtx)
 	d.hoverFrame()
@@ -260,6 +272,7 @@ func (d *Document) LayoutScrollbar(gtx layout.Context, shaper *text.Shaper, styl
 	d.findFrame(true)
 	d.focusArea(gtx)
 	dims := list.LayoutScrollbar(gtx, d.list, bar, anchor, d.blocks, d.row(shaper, style, style.StartSpace, style.EndSpace))
+	d.restorePlace(gtx)
 	d.hoverReport(gtx, style)
 	return dims
 }
@@ -357,6 +370,7 @@ func (d *Document) measured(gtx layout.Context, style Style, w layout.Widget) la
 // With no measure the block takes the width less the trailing padding, which
 // is the strip a scrollbar is placed in at the viewport's own edge.
 func (s Style) BlockInsets(gtx layout.Context, width int) (lead, trail int) {
+	s = s.sized()
 	pad := gtx.Dp(s.Gutter)
 	m := gtx.Dp(s.Measure)
 	if m <= 0 {
@@ -559,7 +573,7 @@ const codeEdge = unit.Dp(1)
 func (d *Document) blockquote(gtx layout.Context, shaper *text.Shaper, style Style, q *Blockquote) layout.Dimensions {
 	qs := style
 	qs.Text.Color = style.QuoteColor
-	inset := gtx.Dp(unit.Dp(tokens.Spacing.S3))
+	inset := gtx.Dp(style.space(unit.Dp(tokens.Spacing.S3)))
 
 	cgtx := gtx
 	cgtx.Constraints.Min = image.Point{}
@@ -610,7 +624,7 @@ func (d *Document) blockquote(gtx layout.Context, shaper *text.Shaper, style Sty
 // an unedged fence. The block's own size is the outer box either way, so
 // edging one moves nothing below it.
 func (d *Document) codeBlock(gtx layout.Context, shaper *text.Shaper, style Style, cb *CodeBlock) layout.Dimensions {
-	pad := gtx.Dp(unit.Dp(tokens.Spacing.S3))
+	pad := gtx.Dp(style.space(unit.Dp(tokens.Spacing.S3)))
 	radius := gtx.Dp(unit.Dp(tokens.Radius.Base))
 	codeStyle := paragraph.Style{Color: style.CodeColor, Size: style.CodeSize}
 	spans := style.codeSpans(cb)
@@ -733,7 +747,7 @@ func (d *Document) table(gtx layout.Context, shaper *text.Shaper, style Style, t
 	rows = append(rows, t.Rows...)
 
 	border := max(gtx.Dp(1), 1)
-	pad := gtx.Dp(unit.Dp(tokens.Spacing.S2))
+	pad := gtx.Dp(style.space(unit.Dp(tokens.Spacing.S2)))
 	avail := max(gtx.Constraints.Max.X-(cols+1)*border-cols*2*pad, 0)
 
 	skey := cellStyleOf(gtx, shaper, style)
@@ -894,7 +908,7 @@ func distributeWidths(naturals, mins []int, avail int) []int {
 func (d *Document) tableGrid(gtx layout.Context, shaper *text.Shaper, style Style, skey cellStyle, t *Table, rows [][]*TableCell, widths []int) layout.Dimensions {
 	cols := len(widths)
 	border := max(gtx.Dp(1), 1)
-	pad := gtx.Dp(unit.Dp(tokens.Spacing.S2))
+	pad := gtx.Dp(style.space(unit.Dp(tokens.Spacing.S2)))
 	total := 0
 	for _, w := range widths {
 		total += w
@@ -1040,8 +1054,8 @@ func (d *Document) image(gtx layout.Context, shaper *text.Shaper, style Style, n
 // the block gap would put as much air between an item and its own sub-items as
 // between two paragraphs, which reads as several lists rather than one.
 func (d *Document) listBlock(gtx layout.Context, shaper *text.Shaper, style Style, l *List) layout.Dimensions {
-	gap := gtx.Dp(unit.Dp(tokens.Spacing.S1))
-	style = style.compact(unit.Dp(tokens.Spacing.S2))
+	gap := gtx.Dp(style.space(unit.Dp(tokens.Spacing.S1)))
+	style = style.compact(style.space(unit.Dp(tokens.Spacing.S2)))
 	// Every item's first line is set in the same style, so two readings serve
 	// the whole list: the body line, and the line that holds inline code.
 	plain := firstLine(gtx, shaper, style, false)
@@ -1141,7 +1155,7 @@ func listColumn(gtx layout.Context, shaper *text.Shaper, style Style, l *List) i
 	if !l.Ordered {
 		return col
 	}
-	gap := gtx.Dp(unit.Dp(tokens.Spacing.S2))
+	gap := gtx.Dp(style.space(unit.Dp(tokens.Spacing.S2)))
 	for i, item := range l.Items {
 		if item.Task {
 			// A task item sets a checkbox in the column, not its number.
@@ -1300,18 +1314,25 @@ func firstLineHoldsCode(gtx layout.Context, shaper *text.Shaper, style Style, bl
 }
 
 // drawBullet paints an unordered item's bullet: a small filled disc centred
-// on the first text line.
+// on the first text line. The disc and its place follow the text size. The
+// diameter is the disc's diameter at the platform's text size times the
+// ratio, rounded once, so the disc grows at each step and does not stay at
+// one size where a rounded radius would.
 func drawBullet(gtx layout.Context, style Style, center int) {
-	r := gtx.Dp(unit.Dp(2.5))
-	cx := gtx.Dp(unit.Dp(4))
+	d := 2 * gtx.Dp(unit.Dp(2.5))
+	if !style.TextSize.IsPlatform() {
+		d = int(math.Round(float64(d) * float64(style.TextSize.Ratio())))
+	}
+	cx := gtx.Dp(style.space(unit.Dp(4)))
+	minX, minY := cx-d/2, center-d/2
 	paint.FillShape(gtx.Ops, style.Text.Color, clip.Ellipse{
-		Min: image.Pt(cx-r, center-r),
-		Max: image.Pt(cx+r, center+r),
+		Min: image.Pt(minX, minY),
+		Max: image.Pt(minX+d, minY+d),
 	}.Op(gtx.Ops))
 }
 
 // drawTask paints a task item's checkbox and, when [Style.OnTaskClick] is
-// set, registers the existing 14 dp mark as a hit target. With a nil hook
+// set, registers the drawn box as a hit target. With a nil hook
 // the paint path is the only ops, so idle pixels do not move.
 func (d *Document) drawTask(gtx layout.Context, style Style, item *ListItem, center int) {
 	drawCheckbox(gtx, style, item.Checked, center)
@@ -1339,13 +1360,13 @@ func (d *Document) taskClick(item *ListItem) *taskState {
 }
 
 // taskInput drains pointer and keyboard activation for one task checkbox and
-// registers its hit target over the existing 14 dp mark. The paint has
+// registers its hit target over the drawn box. The paint has
 // already been committed; the clip here is an event area, not a draw clip,
 // so the stroked outline is not cropped.
 func (d *Document) taskInput(gtx layout.Context, style Style, item *ListItem, center int) {
 	st := d.taskClick(item)
 	d.taskEvents(gtx, style, item, st)
-	sz := gtx.Dp(14)
+	sz := taskBoxSize(gtx, style)
 	top := max(center-sz/2, 0)
 	defer op.Offset(image.Pt(0, top)).Push(gtx.Ops).Pop()
 	defer clip.Rect{Max: image.Pt(sz, sz)}.Push(gtx.Ops).Pop()
@@ -1414,7 +1435,7 @@ func (d *Document) taskEvents(gtx layout.Context, style Style, item *ListItem, s
 // against the
 // tick it carries. Interaction is [Style.OnTaskClick], not this paint.
 func drawCheckbox(gtx layout.Context, style Style, checked bool, center int) {
-	sz := gtx.Dp(14)
+	sz := taskBoxSize(gtx, style)
 	top := max(center-sz/2, 0)
 	tr := op.Offset(image.Pt(0, top)).Push(gtx.Ops)
 	defer tr.Pop()
@@ -1437,4 +1458,15 @@ func drawCheckbox(gtx layout.Context, style Style, checked bool, center int) {
 		Path:  p.End(),
 		Width: float32(max(gtx.Dp(2), 2)),
 	}.Op())
+}
+
+// taskBox is the side of a task item's box at the platform's text size. The
+// box marks the item as a bullet does, so it follows the text size; its
+// outline and its tick keep their widths.
+const taskBox = unit.Dp(14)
+
+// taskBoxSize returns the side of a task item's box in pixels, the size the
+// box is drawn at and the size of its hit target.
+func taskBoxSize(gtx layout.Context, style Style) int {
+	return gtx.Dp(style.space(taskBox))
 }

@@ -8,7 +8,7 @@ require (
 	github.com/vibrantgio/components v1.7.1
 	github.com/vibrantgio/svg v0.1.3
 	github.com/vibrantgio/svg/driver/gio v0.1.3
-	github.com/vibrantgio/theme v1.6.1
+	github.com/vibrantgio/theme v1.6.2-0.20261205155504-67987086da14
 	github.com/yuin/goldmark v1.8.5
 	golang.org/x/image v0.44.0
 )

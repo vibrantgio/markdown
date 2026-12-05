@@ -25,6 +25,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/vibrantgio/components/paragraph"
+	"github.com/vibrantgio/theme/tokens"
 	"github.com/vibrantgio/theme/typeset"
 )
 
@@ -47,6 +48,8 @@ type cellStyle struct {
 	hover color.NRGBA
 	size  unit.Sp
 	lineH unit.Sp
+	// textSize sets the inline code chip's padding.
+	textSize tokens.TextSize
 	// The inline-code treatment, from the Style's own fields.
 	mono     font.Typeface
 	codeSize unit.Sp
@@ -68,6 +71,7 @@ func cellStyleOf(gtx layout.Context, shaper *text.Shaper, style Style) cellStyle
 		hover:        style.Text.HoverColor,
 		size:         style.Text.Size,
 		lineH:        style.Text.LineHeight,
+		textSize:     style.TextSize,
 		mono:         style.Mono,
 		codeSize:     style.CodeSize,
 		chip:         style.CodeChip,

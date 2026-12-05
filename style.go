@@ -397,6 +397,30 @@ type Style struct {
 	//
 	// Zero, the default, starts the document flush with the viewport.
 	StartSpace unit.Dp
+	// TextSize is the text size the document is read at. Zero, the default,
+	// is the platform's text size. Every role keeps its proportion to the
+	// others, and the space that belongs to the text changes in the same
+	// proportion: the space between blocks, the list indent, the quote inset
+	// and the padding inside a code block, a code chip and a table cell. The
+	// list's bullet and task box change with the text they mark. Measure
+	// changes too, so a line keeps its length in characters.
+	//
+	// Gutter, StartSpace and EndSpace do not change: they keep the page off
+	// the viewport's edges. Lines, rims, radii and the scroll bars do not
+	// change either.
+	//
+	// The document applies it on each layout, so an application changes it
+	// from one frame to the next. A document laid out with [Document.Layout]
+	// or [Document.LayoutScrollbar] keeps the block at the top of the
+	// viewport at the top when it changes.
+	//
+	// Build the Style with [FromTokens] from the typography at the platform's
+	// text size, as [tokens.DefaultTypography] holds it. A typography already
+	// at another text size gets the ratio twice.
+	TextSize tokens.TextSize
+	// isSized reports that [Style.sized] has applied TextSize to the fields, so
+	// a second call returns the style unchanged.
+	isSized bool
 	// Highlight, when non-nil, syntax-highlights fenced code blocks.
 	// markdown/highlight provides a chroma-backed implementation.
 	Highlight Highlighter
@@ -443,7 +467,9 @@ type Style struct {
 //     theme's highlight fill.
 //
 // Highlight and Images stay nil — both are opt-in. Pass
-// tokens.DefaultTypography for the default look.
+// tokens.DefaultTypography for the default look. TextSize stays zero, the
+// platform's text size: an application sets it on the returned Style, and
+// passes typo at the platform's text size.
 //
 // Mono and CodeSize come from typo's Code role: monospaced text at the
 // body's size.
@@ -789,7 +815,7 @@ func (s Style) codeSpans(cb *CodeBlock) []paragraph.SpanStyle {
 // the fill, and a 4 px radius on a chip 20 px tall. Both land on the theme's
 // own first stops, so the chip is drawn in the design system's units rather
 // than in the measurement's, and both scale with the reader's density because
-// they are dp.
+// they are dp. The padding follows the text size, and the radius does not.
 var (
 	codeChipPad    = unit.Dp(tokens.Spacing.S1)
 	codeChipRadius = unit.Dp(tokens.Radius.Base)
@@ -823,11 +849,51 @@ func (s Style) spanStyles(spans []Span, defWeight font.Weight) []paragraph.SpanS
 			rs.Chip = paragraph.Chip{
 				Color:   s.CodeChip,
 				Border:  s.CodeChipBorder,
-				Padding: codeChipPad,
+				Padding: s.space(codeChipPad),
 				Radius:  codeChipRadius,
 			}
 		}
 		out = append(out, rs)
 	}
 	return out
+}
+
+// sized returns the style with [Style.TextSize] applied: every size and line
+// height of the text, the block rhythm, the list indent and the measure times
+// the text size's ratio. At the platform's text size it returns the style as
+// it is. A style it returned is returned unchanged, so each entry point
+// applies it and an inner call does not apply it twice.
+func (s Style) sized() Style {
+	if s.isSized || s.TextSize.IsPlatform() {
+		s.isSized = true
+		return s
+	}
+	s.isSized = true
+	r := s.TextSize.Ratio()
+	sp := func(v unit.Sp) unit.Sp { return v * unit.Sp(r) }
+	dp := func(v unit.Dp) unit.Dp { return v * unit.Dp(r) }
+	s.Text.Size = sp(s.Text.Size)
+	s.Text.LineHeight = sp(s.Text.LineHeight)
+	for i := range s.HeadingSizes {
+		s.HeadingSizes[i] = sp(s.HeadingSizes[i])
+		s.HeadingLineHeights[i] = sp(s.HeadingLineHeights[i])
+		s.HeadingSpaceAbove[i] = dp(s.HeadingSpaceAbove[i])
+		s.HeadingSpaceBelow[i] = dp(s.HeadingSpaceBelow[i])
+	}
+	s.CodeSize = sp(s.CodeSize)
+	s.BlockGap = dp(s.BlockGap)
+	s.ListSpaceAbove = dp(s.ListSpaceAbove)
+	s.Indent = dp(s.Indent)
+	s.Measure = dp(s.Measure)
+	return s
+}
+
+// space returns a space that belongs to the text at the style's text size:
+// v times the text size's ratio. A line, a rim, a radius and a scroll bar do
+// not go through it.
+func (s Style) space(v unit.Dp) unit.Dp {
+	if s.TextSize.IsPlatform() {
+		return v
+	}
+	return v * unit.Dp(s.TextSize.Ratio())
 }
